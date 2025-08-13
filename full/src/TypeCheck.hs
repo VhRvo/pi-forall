@@ -1,28 +1,24 @@
 {- pi-forall -}
 
--- | The main routines for type-checking
 {-# HLINT ignore "Use forM_" #-}
+
+-- | The main routines for type-checking
 module TypeCheck (tcModules, inferType, checkType) where
 
+import Control.Monad (foldM, unless)
 import Control.Monad.Except
+import Control.Monad.IO.Class (liftIO)
 import Data.List (nub)
-
-import Data.Maybe ( catMaybes )
-
+import Data.Maybe (catMaybes)
+import Debug.Trace
 import Environment (D (..), TcMonad)
 import Environment qualified as Env
 import Equal qualified
-import PrettyPrint (Disp (disp), pp, debug)
+import PrettyPrint (Disp (disp), debug, pp)
 import Syntax
-import Debug.Trace
-
-import Text.PrettyPrint.HughesPJ (($$), render)
-
+import Text.PrettyPrint.HughesPJ (render, ($$))
 import Unbound.Generics.LocallyNameless qualified as Unbound
 import Unbound.Generics.LocallyNameless.Unsafe (unsafeUnbind)
-
-
-
 
 ---------------------------------------------------------------------
 
@@ -31,13 +27,12 @@ inferType :: Term -> TcMonad Type
 inferType a = case a of
   -- i-var
   (Var x) -> do
-    decl <- Env.lookupTy x     -- make sure the variable is accessible
-    Env.checkStage (declEp decl) 
+    decl <- Env.lookupTy x -- make sure the variable is accessible
+    Env.checkStage (declEp decl)
     return (declType decl)
 
   -- i-type
   TyType -> return TyType
-
   -- i-pi
   (TyPi ep tyA bnd) -> do
     (x, tyB) <- unbind bnd
@@ -47,16 +42,21 @@ inferType a = case a of
 
   -- i-app
   (App a b) -> do
-    ty1 <- inferType a 
-    ty1' <- Equal.whnf ty1 
-    case ty1' of 
-      (TyPi {- SOLN EP -}ep1 {- STUBWITH -} tyA bnd) -> do
-          unless (ep1 == argEp b) $ Env.err 
-            [DS "In application, expected", DD ep1, DS "argument but found", 
-                                            DD b, DS "instead." ]
-          -- if the argument is Irrelevant, resurrect the context 
-          (if ep1 == Irr then Env.extendCtx (Demote Rel) else id) $ checkType (unArg b) tyA 
-          return (instantiate bnd (unArg b) )
+    ty1 <- inferType a
+    ty1' <- Equal.whnf ty1
+    case ty1' of
+      (TyPi {- SOLN EP -} ep1 {- STUBWITH -} tyA bnd) -> do
+        unless (ep1 == argEp b) $
+          Env.err
+            [ DS "In application, expected",
+              DD ep1,
+              DS "argument but found",
+              DD b,
+              DS "instead."
+            ]
+        -- if the argument is Irrelevant, resurrect the context
+        (if ep1 == Irr then Env.extendCtx (Demote Rel) else id) $ checkType (unArg b) tyA
+        return (instantiate bnd (unArg b))
       _ -> Env.err [DS "Expected a function type but found ", DD ty1]
 
   -- i-ann
@@ -64,41 +64,37 @@ inferType a = case a of
     tcType tyA
     checkType a tyA
     return tyA
-  
+
   -- Practicalities
   -- remember the current position in the type checking monad
   (Pos p a) ->
     Env.extendSourceLocation p a $ inferType a
-  
   -- Extensions to the core language
   -- i-unit
   TyUnit -> return TyType
   LitUnit -> return TyUnit
-
   -- i-bool
-  TyBool -> return TyType 
-
+  TyBool -> return TyType
   -- i-true/false
-  (LitBool _) -> return TyBool 
-
+  (LitBool _) -> return TyBool
   -- i-if
   (If a b1 b2) -> do
-      checkType a TyBool
-      tyA <- inferType b1
-      checkType b2 tyA
-      return tyA 
+    checkType a TyBool
+    tyA <- inferType b1
+    checkType b2 tyA
+    return tyA
 
   -- i-sigma
   (TySigma tyA bnd) -> do
     (x, tyB) <- unbind bnd
     tcType tyA
     Env.extendCtx (mkDecl x tyA) $ tcType tyB
-    return TyType 
+    return TyType
   -- i-eq
   (TyEq a b) -> do
     aTy <- inferType a
     checkType b aTy
-    return TyType 
+    return TyType
 
   -- Type constructor application
   (TyCon c params) -> do
@@ -108,7 +104,8 @@ inferType a = case a of
         [ DS "Datatype constructor",
           DD c,
           DS $
-            "should have " ++ show (length delta)
+            "should have "
+              ++ show (length delta)
               ++ "parameters, but was given",
           DD (length params)
         ]
@@ -141,47 +138,56 @@ inferType a = case a of
           [ DS "Cannot infer the parameters to data constructors.",
             DS "Add an annotation."
           ]
-      _ -> Env.err [DS "Ambiguous data constructor", DS c] 
+      _ -> Env.err [DS "Ambiguous data constructor", DS c]
 
   -- cannot synthesize the type of the term
-  _ -> 
-    Env.err [DS "Must have a type annotation for", DD a] 
-
+  _ ->
+    Env.err [DS "Must have a type annotation for", DD a]
 
 -------------------------------------------------------------------------
 
 -- | Make sure that the term is a "type" (i.e. that it has type 'Type')
 tcType :: Term -> TcMonad ()
-tcType tm = Env.withStage Irr $  checkType tm TyType
+tcType tm = Env.withStage Irr $ checkType tm TyType
 
 -------------------------------------------------------------------------
+
 -- | Check that the given term has the expected type
 checkType :: Term -> Type -> TcMonad ()
 checkType tm ty = do
-  ty' <- Equal.whnf ty 
-  case tm of 
+  ty' <- Equal.whnf ty
+  case tm of
     -- c-lam: check the type of a function
-    (Lam ep1  bnd) -> case ty' of
+    (Lam ep1 bnd) -> case ty' of
       (TyPi ep2 tyA bnd2) -> do
         -- unbind the variables in the lambda expression and pi type
         (x, body, tyB) <- unbind2 bnd bnd2
--- epsilons should match up
-        unless (ep1 == ep2) $ Env.err [DS "In function definition, expected", DD ep2, DS "parameter", DD x, 
-                                      DS "but found", DD ep1, DS "instead."] 
+        -- epsilons should match up
+        unless (ep1 == ep2) $
+          Env.err
+            [ DS "In function definition, expected",
+              DD ep2,
+              DS "parameter",
+              DD x,
+              DS "but found",
+              DD ep1,
+              DS "instead."
+            ]
         -- check the type of the body of the lambda expression
         Env.extendCtx (Decl (TypeDecl x ep1 tyA)) (checkType body tyB)
       _ -> Env.err [DS "Lambda expression should have a function type, not", DD ty']
-
     -- Practicalities
-    (Pos p a) -> 
+    (Pos p a) ->
       Env.extendSourceLocation p a $ checkType a ty'
-
     TrustMe -> return ()
-
     PrintMe -> do
       gamma <- Env.getLocalCtx
-      Env.warn [DS "Unmet obligation.\nContext:", DD gamma,
-            DS "\nGoal:", DD ty']  
+      Env.warn
+        [ DS "Unmet obligation.\nContext:",
+          DD gamma,
+          DS "\nGoal:",
+          DD ty'
+        ]
 
     -- Extensions to the core language
     -- c-if
@@ -190,7 +196,7 @@ checkType tm ty = do
       dtrue <- Equal.unify [] a (LitBool True)
       dfalse <- Equal.unify [] a (LitBool False)
       Env.extendCtxs dtrue $ checkType b1 ty'
-      Env.extendCtxs dfalse $ checkType b2 ty' 
+      Env.extendCtxs dfalse $ checkType b2 ty'
     -- c-prod
     (Prod a b) -> do
       case ty' of
@@ -204,7 +210,7 @@ checkType tm ty = do
               DD ty,
               DS "found instead"
             ]
-    
+
     -- c-letpair
     (LetPair p bnd) -> do
       ((x, y), body) <- Unbound.unbind bnd
@@ -215,51 +221,49 @@ checkType tm ty = do
           let tyB = instantiate bnd' (Var x)
           decl <- Equal.unify [] p (Prod (Var x) (Var y))
           Env.extendCtxs ([mkDecl x tyA, mkDecl y tyB] ++ decl) $
-              checkType body ty'
+            checkType body ty'
         _ -> Env.err [DS "Scrutinee of LetPair must have Sigma type"]
-    
+
     -- c-let
     (Let a bnd) -> do
       (x, b) <- unbind bnd
-      tyA <- inferType a 
+      tyA <- inferType a
       Env.extendCtxs [mkDecl x tyA, Def x a] $
-          checkType b ty' 
+        checkType b ty'
     -- c-refl
-    Refl -> case ty' of 
-            (TyEq a b) -> Equal.equate a b
-            _ -> Env.err [DS "Refl annotated with invalid type", DD ty']
+    Refl -> case ty' of
+      (TyEq a b) -> Equal.equate a b
+      _ -> Env.err [DS "Refl annotated with invalid type", DD ty']
     -- c-subst
     (Subst a b) -> do
       -- infer the type of the proof 'b'
       tp <- inferType b
       -- make sure that it is an equality between m and n
       nf <- Equal.whnf tp
-      (m, n) <- case nf of 
-                  TyEq m n -> return (m,n)
-                  _ -> Env.err [DS "Subst requires an equality type, not", DD tp]
+      (m, n) <- case nf of
+        TyEq m n -> return (m, n)
+        _ -> Env.err [DS "Subst requires an equality type, not", DD tp]
       -- if either side is a variable, add a definition to the context
       edecl <- Equal.unify [] m n
       -- if proof is a variable, add a definition to the context
       pdecl <- Equal.unify [] b Refl
       Env.extendCtxs (edecl ++ pdecl) $ checkType a ty'
-    -- c-contra 
+    -- c-contra
     (Contra p) -> do
       ty' <- inferType p
       nf <- Equal.whnf ty'
-      (a, b) <- case nf of 
-                  TyEq m n -> return (m,n)
-                  _ -> Env.err [DS "Contra requires an equality type, not", DD ty']
+      (a, b) <- case nf of
+        TyEq m n -> return (m, n)
+        _ -> Env.err [DS "Contra requires an equality type, not", DD ty']
       a' <- Equal.whnf a
       b' <- Equal.whnf b
       case (a', b') of
-        
         (DataCon da _, DataCon db _)
           | da /= db ->
-            return ()
-        
+              return ()
         (LitBool b1, LitBool b2)
           | b1 /= b2 ->
-            return ()
+              return ()
         (_, _) ->
           Env.err
             [ DS "I can't tell that",
@@ -268,7 +272,7 @@ checkType tm ty = do
               DD b,
               DS "are contradictory"
             ]
-    
+
     -- c-data
     -- we know the expected type of the data constructor
     -- so look up its type in the context
@@ -276,9 +280,10 @@ checkType tm ty = do
       case ty' of
         (TyCon tname params) -> do
           (Telescope delta, Telescope deltai) <- Env.lookupDCon c tname
-          let isDecl :: Entry -> Bool
-              isDecl (Decl _) = True
-              isDecl _ = False
+          let
+            isDecl :: Entry -> Bool
+            isDecl (Decl _) = True
+            isDecl _ = False
           let numArgs = length (filter isDecl deltai)
           unless (length args == numArgs) $
             Env.err
@@ -294,7 +299,6 @@ checkType tm ty = do
           tcArgTele args newTele
         _ ->
           Env.err [DS "Unexpected type", DD ty', DS "for data constructor", DD tm]
-
     (Case scrut alts) -> do
       sty <- inferType scrut
       (c, args) <- Equal.ensureTCon sty
@@ -313,14 +317,11 @@ checkType tm ty = do
       let pats = map (\(Match bnd) -> fst (unsafeUnbind bnd)) alts
       mapM_ checkAlt alts
       exhaustivityCheck scrut' sty pats
-    
-
 
     -- c-infer
     _ -> do
       tyA <- inferType tm
       Equal.equate tyA ty'
-    
 
 ---------------------------------------------------------------------
 -- helper functions for datatypes
@@ -332,23 +333,23 @@ tcArgTele args (Def x ty : tele) = do
   -- ensure that the equality is provable at this point
   Equal.equate (Var x) ty
   tcArgTele args tele
-tcArgTele (Arg ep1 tm : terms) (Decl (TypeDecl x ep2 ty) : tele) 
+tcArgTele (Arg ep1 tm : terms) (Decl (TypeDecl x ep2 ty) : tele)
   | ep1 == ep2 = do
       Env.withStage ep1 $ checkType tm ty
       tele' <- doSubst [(x, tm)] tele
       tcArgTele terms tele'
   | otherwise =
-  Env.err
-    [ DD ep1,
-      DS "argument provided when",
-      DD ep2,
-      DS "argument was expected"
-    ]
+      Env.err
+        [ DD ep1,
+          DS "argument provided when",
+          DD ep2,
+          DS "argument was expected"
+        ]
 tcArgTele [] _ =
   Env.err [DD "Too few arguments provided."]
 tcArgTele _ [] =
   Env.err [DD "Too many arguments provided."]
-tcArgTele _  tele = 
+tcArgTele _ tele =
   Env.err [DS "Invalid telescope", DD tele]
 
 -- | Substitute a list of terms for the variables bound in a telescope
@@ -363,8 +364,6 @@ substTele tele args = doSubst (mkSubst tele (map unArg args))
       (x, tm) : mkSubst tele' tms
     mkSubst _ _ = error "Internal error: substTele given illegal arguments"
 
-
-
 -- Propagate the given substitution through the telescope, potentially
 -- reworking the constraints
 doSubst :: [(TName, Term)] -> [Entry] -> TcMonad [Entry]
@@ -377,27 +376,27 @@ doSubst ss (Def x ty : tele') = do
   return $ decls1 ++ decls2
 doSubst ss (Decl decl : tele') = do
   tynf <- Equal.whnf (Unbound.substs ss (declType decl))
-  let decl' = decl{declType = tynf}
+  let decl' = decl {declType = tynf}
   tele'' <- doSubst ss tele'
   return $ Decl decl' : tele''
-doSubst _ tele = 
+doSubst _ tele =
   Env.err [DS "Invalid telescope", DD tele]
 
 -----------------------------------------------------------
 
 -- | Create a binding for each of the variables in the pattern
 declarePat :: Pattern -> Epsilon -> Type -> TcMonad [Entry]
-declarePat (PatVar x)       ep ty  = return [Decl (TypeDecl x ep ty)]
-declarePat (PatCon dc pats) Rel ty = do 
-  (tc,params) <- Equal.ensureTCon ty
+declarePat (PatVar x) ep ty = return [Decl (TypeDecl x ep ty)]
+declarePat (PatCon dc pats) Rel ty = do
+  (tc, params) <- Equal.ensureTCon ty
   (Telescope delta, Telescope deltai) <- Env.lookupDCon dc tc
   tele <- substTele delta params deltai
   declarePats dc pats tele
 declarePat pat Irr _ty =
   Env.err [DS "Cannot pattern match irrelevant arguments in pattern", DD pat]
 
--- | Given a list of pattern arguments and a telescope, create a binding for 
--- each of the variables in the pattern, 
+-- | Given a list of pattern arguments and a telescope, create a binding for
+-- each of the variables in the pattern,
 declarePats :: DataConName -> [(Pattern, Epsilon)] -> [Entry] -> TcMonad [Entry]
 declarePats dc pats (Def x ty : tele) = do
   let ds1 = [Def x ty]
@@ -406,25 +405,25 @@ declarePats dc pats (Def x ty : tele) = do
 declarePats dc ((pat, _) : pats) (Decl (TypeDecl x ep ty) : tele) = do
   ds1 <- declarePat pat ep ty
   let tm = pat2Term pat
-  tele' <- doSubst [(x,tm)] tele
+  tele' <- doSubst [(x, tm)] tele
   ds2 <- Env.extendCtxs ds1 $ declarePats dc pats tele'
   return (ds1 ++ ds2)
-declarePats dc []   [] = return []
-declarePats dc []    _ = Env.err [DS "Not enough patterns in match for data constructor", DD dc]
+declarePats dc [] [] = return []
+declarePats dc [] _ = Env.err [DS "Not enough patterns in match for data constructor", DD dc]
 declarePats dc pats [] = Env.err [DS "Too many patterns in match for data constructor", DD dc]
-declarePats dc _    _ = Env.err [DS "Invalid telescope", DD dc]
+declarePats dc _ _ = Env.err [DS "Invalid telescope", DD dc]
 
--- | Convert a pattern to a term 
-pat2Term :: Pattern ->  Term
+-- | Convert a pattern to a term
+pat2Term :: Pattern -> Term
 pat2Term (PatVar x) = Var x
-pat2Term (PatCon dc pats) = DataCon dc (pats2Terms pats) 
+pat2Term (PatCon dc pats) = DataCon dc (pats2Terms pats)
   where
     pats2Terms :: [(Pattern, Epsilon)] -> [Arg]
     pats2Terms [] = []
-    pats2Terms ((p, ep) : ps) = Arg ep t : ts where
-      t = pat2Term p 
-      ts = pats2Terms ps
-       
+    pats2Terms ((p, ep) : ps) = Arg ep t : ts
+      where
+        t = pat2Term p
+        ts = pats2Terms ps
 
 -- | Check all of the types contained within a telescope
 tcTypeTele :: [Entry] -> TcMonad ()
@@ -432,15 +431,13 @@ tcTypeTele [] = return ()
 tcTypeTele (Def x tm : tl) = do
   ty1 <- Env.withStage Irr $ inferType (Var x)
   Env.withStage Irr $ checkType tm ty1
-  let decls = [Def x tm] 
+  let decls = [Def x tm]
   Env.extendCtxs decls $ tcTypeTele tl
 tcTypeTele (Decl decl : tl) = do
   tcType (declType decl)
   Env.extendCtx (Decl decl) $ tcTypeTele tl
-tcTypeTele tele = 
+tcTypeTele tele =
   Env.err [DS "Invalid telescope: ", DD tele]
-
-
 
 --------------------------------------------------------
 -- Using the typechecker for decls and modules and stuff
@@ -506,18 +503,19 @@ tcEntry (Def n term) = do
           ty <- inferType term
           return $ AddCtx [Decl (TypeDecl n Rel ty), Def n term]
         Just decl ->
-          let handler (Env.Err ps msg) = throwError $ Env.Err ps (msg $$ msg')
-              msg' =
-                disp
-                  [ 
-                    DS "When checking the term",
-                    DD term,
-                    DS "against the type",
-                    DD decl
-                  ]
-           in do
-                Env.extendCtx (Decl decl) $ checkType term (declType decl) `catchError` handler
-                return $ AddCtx [Decl decl, Def n term]
+          let
+            handler (Env.Err ps msg) = throwError $ Env.Err ps (msg $$ msg')
+            msg' =
+              disp
+                [ DS "When checking the term",
+                  DD term,
+                  DS "against the type",
+                  DD decl
+                ]
+           in
+            do
+              Env.extendCtx (Decl decl) $ checkType term (declType decl) `catchError` handler
+              return $ AddCtx [Decl decl, Def n term]
     die term' =
       Env.extendSourceLocation (unPosFlaky term) term $
         Env.err
@@ -531,8 +529,6 @@ tcEntry (Decl decl) = do
   tcType (declType decl)
   return $ AddHint decl
 tcEntry (Demote ep) = return (AddCtx [Demote ep])
-
-
 -- rule Entry_data
 tcEntry (Data t (Telescope delta) cs) =
   do
@@ -554,7 +550,6 @@ tcEntry (Data t (Telescope delta) cs) =
     -- finally, add the datatype to the env and perform action m
     return $ AddCtx [Data t (Telescope delta) ecs]
 
-
 -- | Make sure that we don't have the same name twice in the
 -- environment. (We don't rename top-level module definitions.)
 duplicateTypeBindingCheck :: TypeDecl -> TcMonad ()
@@ -568,14 +563,16 @@ duplicateTypeBindingCheck decl = do
     [] -> return ()
     -- We already have a type in the environment so fail.
     decl' : _ ->
-      let p = unPosFlaky $ declType decl
-          msg =
-            [ DS "Duplicate type declaration",
-              DD decl,
-              DS "Previous was",
-              DD decl'
-            ]
-       in Env.extendSourceLocation p decl $ Env.err msg
+      let
+        p = unPosFlaky $ declType decl
+        msg =
+          [ DS "Duplicate type declaration",
+            DD decl,
+            DS "Previous was",
+            DD decl'
+          ]
+       in
+        Env.extendSourceLocation p decl $ Env.err msg
 
 -----------------------------------------------------------
 -- Checking that pattern matching is exhaustive
@@ -631,7 +628,6 @@ exhaustivityCheck scrut ty pats = do
     Nothing ->
       Env.err [DS "Cannot determine constructors of", DD ty]
 
-
 -- | Given a particular data constructor name and a list of data
 -- constructor definitions, pull the definition out of the list and
 -- return it paired with the remainder of the list.
@@ -641,7 +637,7 @@ removeDCon ::
   TcMonad (ConstructorDef, [ConstructorDef])
 removeDCon dc (cd@(ConstructorDef _ dc' _) : rest)
   | dc == dc' =
-    return (cd, rest)
+      return (cd, rest)
 removeDCon dc (cd1 : rest) = do
   (cd2, rr) <- removeDCon dc rest
   return (cd2, cd1 : rr)
@@ -655,12 +651,11 @@ relatedPats dc [] = ([], [])
 relatedPats dc (pc@(PatVar _) : pats) = ([], pc : pats)
 relatedPats dc ((PatCon dc' args) : pats)
   | dc == dc' =
-    let (aargs, rest) = relatedPats dc pats
-     in (args : aargs, rest)
+      let (aargs, rest) = relatedPats dc pats
+       in (args : aargs, rest)
 relatedPats dc (pc : pats) =
   let (aargs, rest) = relatedPats dc pats
    in (aargs, pc : rest)
-
 
 -- | Occurs check for the subpatterns of a data constructor. Given
 -- the telescope specifying the types of the arguments, plus the
@@ -674,12 +669,10 @@ checkSubPats dc [] _ = return ()
 checkSubPats dc (Def _ _ : tele) patss = checkSubPats dc tele patss
 checkSubPats dc (Decl _ : tele) patss
   | (not . null) patss && not (any null patss) = do
-    let hds = map (fst . head) patss
-    let tls = map tail patss
-    case hds of
-      [PatVar _ ] -> checkSubPats dc tele tls
-      _ -> Env.err [DS "All subpatterns must be variables in this version."]
+      let hds = map (fst . head) patss
+      let tls = map tail patss
+      case hds of
+        [PatVar _] -> checkSubPats dc tele tls
+        _ -> Env.err [DS "All subpatterns must be variables in this version."]
 checkSubPats dc t ps =
   Env.err [DS "Internal error in checkSubPats", DD dc, DS (show ps)]
-
-

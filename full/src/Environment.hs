@@ -9,11 +9,11 @@ module Environment
     lookupTy,
     lookupTyMaybe,
     lookupDef,
-    lookupHint ,
+    lookupHint,
     lookupTCon,
     lookupDCon,
     lookupDConAll,
-    extendCtxTele  ,
+    extendCtxTele,
     getCtx,
     getLocalCtx,
     extendCtx,
@@ -29,20 +29,28 @@ module Environment
     D (..),
     Err (..),
     withStage,
-    checkStage 
+    checkStage,
   )
 where
 
+import Control.Monad (unless)
 import Control.Monad.Except
-    ( unless, MonadError(..), MonadIO(..), ExceptT, runExceptT )
+  ( ExceptT,
+    MonadError (..),
+    runExceptT,
+  )
+import Control.Monad.IO.Class (MonadIO (..))
 import Control.Monad.Reader
-    ( MonadReader(local), asks, ReaderT(runReaderT) )
-import Data.List 
-import Data.Maybe ( listToMaybe )
-import PrettyPrint ( SourcePos, render, D(..), Disp(..), Doc )
+  ( MonadReader (local),
+    ReaderT (runReaderT),
+    asks,
+  )
+import Data.List
+import Data.Maybe (listToMaybe)
+import PrettyPrint (D (..), Disp (..), Doc, SourcePos, render)
 import Syntax
-import Text.PrettyPrint.HughesPJ ( ($$), nest, sep, text, vcat )
-import qualified Unbound.Generics.LocallyNameless as Unbound
+import Text.PrettyPrint.HughesPJ (nest, sep, text, vcat, ($$))
+import Unbound.Generics.LocallyNameless qualified as Unbound
 
 -- | The type checking Monad includes a reader (for the
 -- environment), freshness state (for supporting locally-nameless
@@ -60,7 +68,7 @@ runTcMonad env m =
 
 -- | Marked locations in the source code
 data SourceLocation where
-  SourceLocation :: forall a. Disp a => SourcePos -> a -> SourceLocation
+  SourceLocation :: forall a. (Disp a) => SourcePos -> a -> SourceLocation
 
 -- | Environment manipulation and accessing functions
 -- The context 'gamma' is a list
@@ -75,18 +83,18 @@ data Env = Env
     -- has been checked.
     hints :: [TypeDecl],
     -- | what part of the file we are in (for errors/warnings)
-    sourceLocation :: [SourceLocation] 
+    sourceLocation :: [SourceLocation]
   }
-
-
 
 -- | The initial environment.
 emptyEnv :: Env
-emptyEnv = Env {ctx = preludeDataDecls 
-               , globals = length preludeDataDecls 
-               , hints = []
-               , sourceLocation = []
-              }
+emptyEnv =
+  Env
+    { ctx = preludeDataDecls,
+      globals = length preludeDataDecls,
+      hints = [],
+      sourceLocation = []
+    }
 
 instance Disp Env where
   disp :: Env -> Doc
@@ -98,7 +106,7 @@ instance Disp Env where
 lookupHint :: (MonadReader Env m) => TName -> m (Maybe TypeDecl)
 lookupHint v = do
   hints <- asks hints
-  return $ listToMaybe [ sig | sig <- hints, v == declName sig]
+  return $ listToMaybe [sig | sig <- hints, v == declName sig]
 
 -- | Find a name's type in the context.
 lookupTyMaybe ::
@@ -107,18 +115,17 @@ lookupTyMaybe ::
   m (Maybe TypeDecl)
 lookupTyMaybe v = do
   ctx <- asks ctx
-  return $ go ctx where
+  return $ go ctx
+  where
     go [] = Nothing
     go (Decl sig : ctx)
       | v == declName sig = Just sig
-      | otherwise = go ctx 
+      | otherwise = go ctx
     go (Demote ep : ctx) = demoteDecl ep <$> go ctx
-
     go (_ : ctx) = go ctx
 
 demoteDecl :: Epsilon -> TypeDecl -> TypeDecl
-demoteDecl ep s = s { declEp = min ep (declEp s) }
-
+demoteDecl ep s = s {declEp = min ep (declEp s)}
 
 -- | Find the type of a name specified in the context
 -- throwing an error if the name doesn't exist
@@ -186,7 +193,7 @@ lookupDConAll v = do
         Nothing -> scanGamma g
         Just c -> do
           more <- scanGamma g
-          return $ (v', (delta, c)) :  more
+          return $ (v', (delta, c)) : more
     scanGamma (_ : g) = scanGamma g
 
 -- | Given the name of a data constructor and the type that it should
@@ -214,12 +221,10 @@ lookupDCon c tname = do
             ++ map (DD . snd . snd) matches
         )
 
-
-
 -- | Extend the context with a new entry
 extendCtx :: (MonadReader Env m) => Entry -> m a -> m a
 extendCtx d =
-  local (\m@Env{ctx = cs} -> m {ctx = d : cs})
+  local (\m@Env {ctx = cs} -> m {ctx = d : cs})
 
 -- | Extend the context with a list of bindings
 extendCtxs :: (MonadReader Env m) => [Entry] -> m a -> m a
@@ -244,10 +249,8 @@ extendCtxTele (Def x t2 : tele) m =
   extendCtx (Def x t2) $ extendCtxTele tele m
 extendCtxTele (Decl decl : tele) m =
   extendCtx (Decl decl) $ extendCtxTele tele m
-extendCtxTele ( _ : tele) m = 
+extendCtxTele (_ : tele) m =
   err [DS "Invalid telescope ", DD tele]
-
-
 
 -- | Extend the context with a module
 -- Note we must reverse the order.
@@ -259,11 +262,11 @@ extendCtxMods :: (MonadReader Env m) => [Module] -> m a -> m a
 extendCtxMods mods k = foldr extendCtxMod k mods
 
 -- | Get the complete current context
-getCtx :: MonadReader Env m => m [Entry]
+getCtx :: (MonadReader Env m) => m [Entry]
 getCtx = asks ctx
 
 -- | Get the prefix of the context that corresponds to local variables.
-getLocalCtx :: MonadReader Env m => m [Entry]
+getLocalCtx :: (MonadReader Env m) => m [Entry]
 getLocalCtx = do
   g <- asks ctx
   glen <- asks globals
@@ -275,7 +278,7 @@ extendSourceLocation p t =
   local (\e@Env {sourceLocation = locs} -> e {sourceLocation = SourceLocation p t : locs})
 
 -- | access current source location
-getSourceLocation :: MonadReader Env m => m [SourceLocation]
+getSourceLocation :: (MonadReader Env m) => m [SourceLocation]
 getSourceLocation = asks sourceLocation
 
 -- | Add a type hint
@@ -286,7 +289,7 @@ extendHints h = local (\m@Env {hints = hs} -> m {hints = h : hs})
 data Err = Err [SourceLocation] Doc
 
 -- | Augment the error message with addition information
-extendErr :: MonadError Err m => m a -> Doc -> m a
+extendErr :: (MonadError Err m) => m a -> Doc -> m a
 extendErr ma msg' =
   ma `catchError` \(Err ps msg) ->
     throwError $ Err ps (msg $$ msg')
@@ -299,12 +302,12 @@ instance Monoid Err where
   mempty :: Err
   mempty = Err [] mempty
 
-dispErr :: (forall a. Disp a => a -> Doc) -> Err -> Doc
+dispErr :: (forall a. (Disp a) => a -> Doc) -> Err -> Doc
 dispErr disp (Err [] msg) = msg
 dispErr disp (Err ((SourceLocation p term) : _) msg) =
-    disp p
-      $$ nest 2 msg
-      $$ nest 2 (text "In the expression" $$ nest 2 (disp term))
+  disp p
+    $$ nest 2 msg
+    $$ nest 2 (text "In the expression" $$ nest 2 (disp term))
 
 instance Disp Err where
   disp :: Err -> Doc
@@ -338,4 +341,3 @@ checkStage ep1 = do
 withStage :: (MonadReader Env m) => Epsilon -> m a -> m a
 withStage Irr = extendCtx (Demote Rel)
 withStage ep = id
-

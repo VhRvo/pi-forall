@@ -5,15 +5,13 @@ module PrettyPrint (Disp (..), D (..), SourcePos, PP.Doc, PP.render, pp, debug) 
 
 import Control.Monad.Reader (MonadReader (ask, local), asks)
 import Data.Set qualified as S
-
+import Syntax
 import Text.ParserCombinators.Parsec.Error (ParseError)
 import Text.ParserCombinators.Parsec.Pos (SourcePos, sourceColumn, sourceLine, sourceName)
 import Text.PrettyPrint (Doc, ($$), (<+>))
-import qualified Text.PrettyPrint as PP
+import Text.PrettyPrint qualified as PP
 import Unbound.Generics.LocallyNameless qualified as Unbound
 import Unbound.Generics.LocallyNameless.Internal.Fold (toListOf)
-
-import Syntax
 
 -------------------------------------------------------------------------
 
@@ -26,22 +24,22 @@ import Syntax
 class Disp d where
   disp :: d -> Doc
   debugDisp :: d -> Doc
-  
+
   default disp :: (Display d) => d -> Doc
   disp d = display d initDI
 
   default debugDisp :: (Display d) => d -> Doc
-  debugDisp d = display d initDI{showLongNames = True, showAnnots=True}
+  debugDisp d = display d initDI {showLongNames = True, showAnnots = True}
 
 -- | Convenience entry point for the pretty printer
-pp :: Disp d => d -> String
+pp :: (Disp d) => d -> String
 pp p = PP.render (disp p)
 
-debug :: Disp d => d -> String
+debug :: (Disp d) => d -> String
 debug p = PP.render (debugDisp p)
 
 -- | The 'Display' class is like the 'Disp' class. It qualifies
---   types that can be turned into 'Doc'.  The difference is that 
+--   types that can be turned into 'Doc'.  The difference is that
 --   this class uses the 'DispInfo' parameter and the Unbound library
 --   to generate fresh names during printing.
 class (Unbound.Alpha t) => Display t where
@@ -65,15 +63,16 @@ data D
   = -- | String literal
     DS String
   | -- | Displayable value
-    forall a. Disp a => DD a
+    forall a. (Disp a) => DD a
 
 initDI :: DispInfo
-initDI = DI {showAnnots = False,
-                          dispAvoid = S.empty,
-                          prec = 0,
-                          showLongNames = False
-                          }
-
+initDI =
+  DI
+    { showAnnots = False,
+      dispAvoid = S.empty,
+      prec = 0,
+      showLongNames = False
+    }
 
 -------------------------------------------------------------------------
 
@@ -98,7 +97,9 @@ instance Disp ParseError where
 
 instance Disp SourcePos where
   disp p =
-    PP.text (sourceName p) PP.<> PP.colon PP.<> PP.int (sourceLine p)
+    PP.text (sourceName p)
+      PP.<> PP.colon
+      PP.<> PP.int (sourceLine p)
       PP.<> PP.colon
       PP.<> PP.int (sourceColumn p)
       PP.<> PP.colon
@@ -126,11 +127,9 @@ instance Disp [Entry]
 
 instance Disp TypeDecl
 
-
 instance Disp Arg
 
 instance Disp [Arg]
-
 
 instance Disp Pattern
 
@@ -139,8 +138,6 @@ instance Disp Match
 instance Disp Telescope
 
 instance Disp ConstructorDef
-
-
 
 ------------------------------------------------------------------------
 
@@ -153,9 +150,10 @@ instance Display Module where
     dn <- display (moduleName m)
     di <- mapM display (moduleImports m)
     de <- mapM display (moduleEntries m)
-    pure $ PP.text "module" <+> dn <+> PP.text "where"
-      $$ PP.vcat di
-      $$ PP.vcat de
+    pure $
+      PP.text "module" <+> dn <+> PP.text "where"
+        $$ PP.vcat di
+        $$ PP.vcat de
 
 instance Display ModuleImport where
   display (ModuleImport i) = pure $ PP.text "import" <+> disp i
@@ -177,40 +175,36 @@ instance Display Entry where
     dt <- display term
     pure $ dn <+> PP.text "=" <+> dt
   display (Decl decl) = display decl
-  display (Demote ep) = return mempty 
+  display (Demote ep) = return mempty
   display (Data n params constructors) = do
     dn <- display n
     dp <- display params
     dc <- mapM display constructors
-    pure $ PP.hang
-      ( PP.text "data" <+> dn <+> dp
-          <+> PP.colon
-          <+> PP.text "Type"
-          <+> PP.text "where"
-      )
-      2
-      (PP.vcat dc)
-  
+    pure $
+      PP.hang
+        ( PP.text "data"
+            <+> dn
+            <+> dp
+            <+> PP.colon
+            <+> PP.text "Type"
+            <+> PP.text "where"
+        )
+        2
+        (PP.vcat dc)
 
 instance Display ConstructorDef where
   display (ConstructorDef _ c (Telescope [])) = do
-    pure $ PP.text c 
+    pure $ PP.text c
   display (ConstructorDef _ c tele) = do
     dc <- display c
     dt <- display tele
-    pure $ dc <+> PP.text "of" <+> dt 
-
+    pure $ dc <+> PP.text "of" <+> dt
 
 instance Disp Epsilon where
   disp Irr = PP.text "irrelevant"
   disp Rel = PP.text "relevant"
 
   debugDisp = disp
-
-
-
-
-
 
 -------------------------------------------------------------------------
 
@@ -247,24 +241,22 @@ instance Disp Bool where
   debugDisp = disp
 
 dispMaybe :: (t -> Doc) -> Maybe t -> Doc
-dispMaybe disp m = case m of 
+dispMaybe disp m = case m of
   (Just a) -> PP.text "Just" <+> disp a
-  Nothing -> PP.text "Nothing" 
-  
-instance Disp a => Disp (Maybe a) where
+  Nothing -> PP.text "Nothing"
+
+instance (Disp a) => Disp (Maybe a) where
   disp = dispMaybe disp
   debugDisp = dispMaybe debugDisp
 
-
-dispEither :: (Disp a, Disp b) => (forall a. Disp a => a -> Doc) -> Either a b -> Doc
-dispEither disp e = case e of 
-     (Left a) -> PP.text "Left" <+> disp a
-     (Right a) -> PP.text "Right" <+> disp a
+dispEither :: (Disp a, Disp b) => (forall a. (Disp a) => a -> Doc) -> Either a b -> Doc
+dispEither disp e = case e of
+  (Left a) -> PP.text "Left" <+> disp a
+  (Right a) -> PP.text "Right" <+> disp a
 
 instance (Disp a, Disp b) => Disp (Either a b) where
   disp = dispEither disp
   debugDisp = dispEither debugDisp
-
 
 -------------------------------------------------------------------------
 
@@ -299,29 +291,36 @@ instance Display Bool where
 
 -------------------------------------------------------------------------
 
-
 levelApp :: Int
-levelApp     = 10
-levelIf :: Int
-levelIf      = 0
-levelLet :: Int
-levelLet     = 0
-levelCase :: Int
-levelCase    = 0
-levelLam :: Int
-levelLam     = 0
-levelPi :: Int
-levelPi      = 0
-levelSigma :: Int
-levelSigma   = 0
-levelProd :: Int
-levelProd    = 0
-levelArrow :: Int
-levelArrow   = 5
+levelApp = 10
 
-withPrec :: MonadReader DispInfo m => Int -> m a -> m a
+levelIf :: Int
+levelIf = 0
+
+levelLet :: Int
+levelLet = 0
+
+levelCase :: Int
+levelCase = 0
+
+levelLam :: Int
+levelLam = 0
+
+levelPi :: Int
+levelPi = 0
+
+levelSigma :: Int
+levelSigma = 0
+
+levelProd :: Int
+levelProd = 0
+
+levelArrow :: Int
+levelArrow = 5
+
+withPrec :: (MonadReader DispInfo m) => Int -> m a -> m a
 withPrec p t =
-  local (\d -> d { prec = p }) t
+  local (\d -> d {prec = p}) t
 
 parens :: Bool -> Doc -> Doc
 parens b = if b then PP.parens else id
@@ -335,8 +334,7 @@ instance Display (Unbound.Name Term) where
     return (if b then debugDisp n else disp n)
 
 instance Display [Arg] where
-   display a = PP.sep <$> mapM display a
-
+  display a = PP.sep <$> mapM display a
 
 instance Display Term where
   display TyType = return $ PP.text "Type"
@@ -348,29 +346,30 @@ instance Display Term where
   display (App f x) = do
     n <- ask prec
     df <- withPrec levelApp (display f)
-    dx <- withPrec (levelApp+1) (display x)
+    dx <- withPrec (levelApp + 1) (display x)
     return $ parens (levelApp < n) $ df <+> dx
   display (TyPi ep a bnd) = do
     Unbound.lunbind bnd $ \(n, b) -> do
       p <- ask prec
       lhs <-
-            if n `elem` toListOf Unbound.fv b
-              then do
-                dn <- display n
-                da <- withPrec 0 (display a)
-                return $ mandatoryBindParens ep  (dn <+> PP.colon <+> da)
-              else do
-                case ep of
-                  Rel -> withPrec (levelArrow+1) (display a)
-                  Irr -> PP.brackets <$> (withPrec 0 (display a)) 
+        if n `elem` toListOf Unbound.fv b
+          then do
+            dn <- display n
+            da <- withPrec 0 (display a)
+            return $ mandatoryBindParens ep (dn <+> PP.colon <+> da)
+          else do
+            case ep of
+              Rel -> withPrec (levelArrow + 1) (display a)
+              Irr -> PP.brackets <$> (withPrec 0 (display a))
       db <- withPrec levelPi (display b)
       return $ parens (levelArrow < p) $ lhs <+> PP.text "->" <+> db
   display (Ann a b) = do
     sa <- ask showAnnots
-    if sa then do
-      da <- withPrec 0 (display a)
-      db <- withPrec 0 (display b)
-      return $ PP.parens (da <+> PP.text ":" <+> db)
+    if sa
+      then do
+        da <- withPrec 0 (display a)
+        db <- withPrec 0 (display b)
+        return $ PP.parens (da <+> PP.text ":" <+> db)
       else display a
   display (Pos _ e) = display e
   display TrustMe = do
@@ -386,21 +385,29 @@ instance Display Term where
     da <- withPrec 0 $ display a
     db <- withPrec 0 $ display b
     dc <- withPrec 0 $ display c
-    return $ parens (levelIf < p) $
-      PP.text "if" <+> da <+> PP.text "then" <+> db
-        <+> PP.text "else"
-        <+> dc
+    return $
+      parens (levelIf < p) $
+        PP.text "if"
+          <+> da
+          <+> PP.text "then"
+          <+> db
+          <+> PP.text "else"
+          <+> dc
   display (TySigma tyA bnd) =
     Unbound.lunbind bnd $ \(x, tyB) -> do
-      if x `elem` toListOf Unbound.fv tyB then do
-        dx <- display x
-        dA <- withPrec 0 $ display tyA
-        dB <- withPrec 0 $ display tyB
-        return $
-          PP.text "{" <+> dx <+> PP.text ":" <+> dA
-            <+> PP.text "|"
-            <+> dB
-            <+> PP.text "}"
+      if x `elem` toListOf Unbound.fv tyB
+        then do
+          dx <- display x
+          dA <- withPrec 0 $ display tyA
+          dB <- withPrec 0 $ display tyB
+          return $
+            PP.text "{"
+              <+> dx
+              <+> PP.text ":"
+              <+> dA
+              <+> PP.text "|"
+              <+> dB
+              <+> PP.text "}"
         else do
           p <- ask prec
           dA <- withPrec levelSigma $ display tyA
@@ -420,16 +427,18 @@ instance Display Term where
       dbody <- withPrec 0 $ display body
       return $
         parens (levelLet < p) $
-        (PP.text "let"
-          <+> (PP.text "("
-          PP.<> dx
-          PP.<> PP.text ","
-          PP.<> dy
-          PP.<> PP.text ")")
-          <+> PP.text "="
-          <+> da
-          <+> PP.text "in")
-        $$ dbody
+          ( PP.text "let"
+              <+> ( PP.text "("
+                      PP.<> dx
+                      PP.<> PP.text ","
+                      PP.<> dy
+                      PP.<> PP.text ")"
+                  )
+              <+> PP.text "="
+              <+> da
+              <+> PP.text "in"
+          )
+            $$ dbody
   display (Let a bnd) = do
     Unbound.lunbind bnd $ \(x, b) -> do
       p <- ask prec
@@ -438,28 +447,28 @@ instance Display Term where
       db <- display b
       return $
         parens (levelLet < p) $
-        PP.sep
-          [ PP.text "let" <+> dx
-              <+> PP.text "="
-              <+> da
-              <+> PP.text "in",
-            db
-          ]
-
+          PP.sep
+            [ PP.text "let"
+                <+> dx
+                <+> PP.text "="
+                <+> da
+                <+> PP.text "in",
+              db
+            ]
   display (Subst a b) = do
     p <- asks prec
     da <- withPrec 0 $ display a
     db <- withPrec 0 $ display b
     return $
       parens (levelPi < p) $
-      PP.fsep
-        [ PP.text "subst" <+> da,
-          PP.text "by" <+> db
-        ]
+        PP.fsep
+          [ PP.text "subst" <+> da,
+            PP.text "by" <+> db
+          ]
   display (TyEq a b) = do
     p <- ask prec
-    da <- withPrec (levelApp+1) $ display a
-    db <- withPrec (levelApp+1) $ display b
+    da <- withPrec (levelApp + 1) $ display a
+    db <- withPrec (levelApp + 1) $ display b
     return $ PP.parens $ (da <+> PP.text "=" <+> db)
   display Refl = do
     return $ PP.text "Refl"
@@ -467,23 +476,21 @@ instance Display Term where
     p <- ask prec
     dty <- display ty
     return $ parens (levelPi < p) $ PP.text "contra" <+> dty
-  
-
   display t
     | Just i <- isNumeral t = display i
-  display (TyCon n [Arg Rel a,Arg Rel (Lam Rel bnd)]) 
+  display (TyCon n [Arg Rel a, Arg Rel (Lam Rel bnd)])
     | n == sigmaName = do
-      display (TySigma a bnd)
+        display (TySigma a bnd)
   display (TyCon n args) = do
     p <- ask prec
     dn <- display n
-    dargs <- withPrec (levelApp+1) $ mapM display args
+    dargs <- withPrec (levelApp + 1) $ mapM display args
     return $
       parens (levelApp < p && not (null args)) (dn <+> PP.hsep dargs)
   display (DataCon n args) = do
     p <- ask prec
     dn <- display n
-    dargs <- withPrec (levelApp+1) $ mapM display args
+    dargs <- withPrec (levelApp + 1) $ mapM display args
     return $
       parens (levelApp < p && not (null args)) (dn <+> PP.hsep dargs)
   display (Case scrut alts) = do
@@ -495,14 +502,11 @@ instance Display Term where
       parens (levelCase < p) $
         if null dalts then top <+> PP.text "{ }" else top $$ PP.nest 2 (PP.vcat dalts)
 
-
-
 instance Display Arg where
   display arg =
     case argEp arg of
       Irr -> PP.brackets <$> withPrec 0 (display (unArg arg))
       Rel -> display (unArg arg)
-
 
 instance Display Match where
   display (Match bd) =
@@ -512,29 +516,24 @@ instance Display Match where
       return $ PP.hang (dpat <+> PP.text "->") 2 dubd
 
 instance Display Pattern where
-  display (PatCon c [])   = display c
+  display (PatCon c []) = display c
   display (PatCon c args) = do
     dc <- display c
     dargs <- mapM wrap args
     return $ dc <+> PP.hsep dargs
-      where
-        wrap (a@(PatVar _),ep)    = bindParens ep <$> display a
-        wrap (a@(PatCon _ []),ep) = bindParens ep <$> display a
-        wrap (a@(PatCon _ _),ep)  = mandatoryBindParens ep <$> display a
-
+    where
+      wrap (a@(PatVar _), ep) = bindParens ep <$> display a
+      wrap (a@(PatCon _ []), ep) = bindParens ep <$> display a
+      wrap (a@(PatCon _ _), ep) = mandatoryBindParens ep <$> display a
   display (PatVar x) = display x
-
 
 instance Display Telescope where
   display (Telescope t) = do
     dt <- mapM display t
     pure $ PP.sep (map PP.parens dt)
 
-instance Display a => Display (a, Epsilon) where
+instance (Display a) => Display (a, Epsilon) where
   display (t, ep) = bindParens ep <$> display t
-
-
-
 
 -------------------------------------------------------------------------
 
@@ -546,7 +545,7 @@ gatherBinders :: Term -> DispInfo -> ([Doc], Doc)
 gatherBinders (Lam ep b) =
   Unbound.lunbind b $ \(n, body) -> do
     dn <- display n
-    let db = bindParens ep  dn
+    let db = bindParens ep dn
     (rest, body') <- gatherBinders body
     return (db : rest, body')
 gatherBinders body = do
@@ -566,8 +565,6 @@ bindParens Irr d = PP.brackets d
 mandatoryBindParens :: Epsilon -> Doc -> Doc
 mandatoryBindParens Rel d = PP.parens d
 mandatoryBindParens Irr d = PP.brackets d
-
-
 
 -------------------------------------------------------------------------
 
